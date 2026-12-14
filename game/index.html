@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sunset Creel — a tiny fishing game</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { height:100%; background:#1b1035; overflow:hidden;
+    font-family:"Trebuchet MS","Segoe UI",system-ui,sans-serif; }
+  #wrap { position:relative; width:100vw; height:100vh; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  .hud { position:absolute; top:14px; left:16px; right:16px; display:flex;
+    justify-content:space-between; align-items:flex-start; pointer-events:none; }
+  .pill { background:rgba(24,12,48,.62); color:#ffe9c9; border:1px solid rgba(255,214,150,.45);
+    border-radius:999px; padding:7px 16px; font-size:17px; font-weight:700;
+    letter-spacing:.4px; backdrop-filter:blur(3px); }
+  .pill b { color:#ffd166; }
+  #log { position:absolute; top:64px; right:16px; width:238px; pointer-events:none;
+    background:rgba(24,12,48,.58); border:1px solid rgba(255,214,150,.4);
+    border-radius:16px; padding:12px 14px; color:#ffe9c9; backdrop-filter:blur(3px); }
+  #log h3 { font-size:14px; letter-spacing:2px; color:#ffd166; margin-bottom:8px; }
+  #log .row { display:flex; justify-content:space-between; font-size:14px; padding:3px 0;
+    border-bottom:1px dashed rgba(255,233,201,.18); }
+  #log .row:last-child { border-bottom:none; }
+  #log .total { margin-top:8px; font-weight:800; color:#ffd166; font-size:15px;
+    display:flex; justify-content:space-between; }
+  .rare { color:#7be0c3; } .epic { color:#c39bff; } .legend { color:#ffd166; }
+  #hint { position:absolute; left:50%; bottom:16px; transform:translateX(-50%);
+    background:rgba(24,12,48,.62); color:#ffe9c9; border:1px solid rgba(255,214,150,.4);
+    border-radius:999px; padding:8px 20px; font-size:16px; font-weight:600;
+    pointer-events:none; white-space:nowrap; }
+  #hint b { color:#ffd166; }
+  .overlay { position:absolute; inset:0; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; text-align:center; pointer-events:none; }
+  .title { font-size:92px; font-weight:900; letter-spacing:2px; color:#fff3d6;
+    text-shadow:0 4px 0 #b3541e, 0 10px 34px rgba(0,0,0,.55); }
+  .subtitle { font-size:23px; color:#ffe9c9; margin-top:6px; font-weight:600;
+    text-shadow:0 2px 10px rgba(0,0,0,.7); }
+  .card { background:rgba(24,12,48,.78); border:2px solid rgba(255,209,102,.65);
+    border-radius:22px; padding:26px 40px; color:#ffe9c9; max-width:560px;
+    box-shadow:0 18px 50px rgba(0,0,0,.5); }
+  .card h2 { font-size:38px; color:#ffd166; margin-bottom:8px; }
+  .card p { font-size:18px; line-height:1.5; }
+  .card .big { font-size:30px; font-weight:900; color:#fff3d6; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="cv" width="1280" height="720"></canvas>
+  <div class="hud">
+    <div class="pill">🎣 Sunset Creel</div>
+    <div class="pill">⏱ <b id="time">90</b>s &nbsp;·&nbsp; 🪙 <b id="coins">0</b>
+      &nbsp;·&nbsp; 🐟 <b id="count">0</b> &nbsp;·&nbsp; 🔥 combo <b id="combo">×1</b></div>
+  </div>
+  <div id="log">
+    <h3>🧺 TODAY'S CREEL</h3>
+    <div id="logrows"><div class="row"><span>No catch yet…</span><span></span></div></div>
+    <div class="total"><span>Day's worth</span><span id="logtotal">0 🪙</span></div>
+  </div>
+  <div id="hint">Press <b>SPACE</b> or click to start</div>
+  <div class="overlay" id="titleOv" style="justify-content:flex-start;padding-top:118px">
+    <div class="title">SUNSET CREEL</div>
+    <div class="subtitle">Ninety seconds of golden-hour fishing. Cast far, hook fast, reel gentle.</div>
+    <div class="subtitle" style="margin-top:18px;font-size:19px">
+      <b>SPACE / click</b> cast &amp; hook &nbsp;·&nbsp; <b>hold</b> to reel, <b>release</b> to ease tension</div>
+  </div>
+  <div class="overlay hidden" id="cardOv"><div class="card" id="cardBox"></div></div>
+</div>
+<script>
+"use strict";
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const W = 1280, H = 720, WATER_Y = 392;
+const $ = id => document.getElementById(id);
+const shot = new URLSearchParams(location.search).get('shot') || '';
+
+const SPECIES = [
+  { name:'Sun Perch',        rarity:'common',    w:34, col:'#f4a259', col2:'#bc4b26', kg:[0.2,0.9],  val:6,   size:0.62 },
+  { name:'Rainbow Trout',    rarity:'common',    w:26, col:'#8ecae6', col2:'#e76f9a', kg:[0.5,1.8],  val:14,  size:0.8 },
+  { name:'Jade Pike',        rarity:'rare',      w:17, col:'#57cc99', col2:'#22577a', kg:[1.2,3.4],  val:30,  size:1.0 },
+  { name:'Golden Koi',       rarity:'rare',      w:11, col:'#ffd166', col2:'#ef476f', kg:[0.8,2.6],  val:55,  size:0.95 },
+  { name:'Moon Catfish',     rarity:'epic',      w:8,  col:'#9d8cff', col2:'#3a2a7a', kg:[2.5,6.0],  val:110, size:1.2 },
+  { name:'Crystal Sturgeon', rarity:'legendary', w:4,  col:'#c8f4ff', col2:'#5e8bff', kg:[4.0,9.5],  val:260, size:1.45 },
+];
+const RARITY_CLASS = { common:'', rare:'rare', epic:'epic', legendary:'legend' };
+
+let state = 'title';           // title aim casting waiting bite reeling caught end
+let t = 0, timeLeft = 90, coins = 0, combo = 1, catches = [];
+let power = 0, powerDir = 1, castT = 0, bob = {x:0,y:0}, bobTarget = {x:760,y:WATER_Y+70};
+let waitT = 0, biteT = 0, fish = null, reel = {prog:0, tension:30, pull:0, pullT:0};
+let holding = false, msg = '', msgT = 0, splashes = [], ripples = [], caughtInfo = null;
+let fishes = [];
+for (let i = 0; i < 9; i++) fishes.push({
+  x: 420 + Math.random()*800, y: WATER_Y + 60 + Math.random()*220,
+  s: SPECIES[i % SPECIES.length], dir: Math.random()<.5?-1:1,
+  sp: 14 + Math.random()*22, ph: Math.random()*6.28 });
+
+function pickSpecies() {
+  let total = SPECIES.reduce((a,s)=>a+s.w,0), r = Math.random()*total;
+  for (const s of SPECIES) { if ((r -= s.w) <= 0) return s; }
+  return SPECIES[0];
+}
+function say(m) { msg = m; msgT = 2.2; }
+function splash(x, y, n, col) {
+  for (let i=0;i<n;i++) splashes.push({x, y, vx:(Math.random()-.5)*260,
+    vy:-60-Math.random()*240, life:.55+Math.random()*.4, col:col||'#dff6ff'});
+}
+function ripple(x, y, big) { ripples.push({x, y, r:6, max:big?90:46, a:.75}); }
+
+function resetDay() {
+  timeLeft = 90; coins = 0; combo = 1; catches = []; caughtInfo = null;
+  updateHud(); renderLog();
+}
+function updateHud() {
+  $('time').textContent = Math.max(0, Math.ceil(timeLeft));
+  $('coins').textContent = coins;
+  $('count').textContent = catches.length;
+  $('combo').textContent = '×' + combo;
+}
+function renderLog() {
+  const rows = $('logrows');
+  if (!catches.length) rows.innerHTML = '<div class="row"><span>No catch yet…</span><span></span></div>';
+  else rows.innerHTML = catches.slice(-7).map(c =>
+    `<div class="row"><span class="${RARITY_CLASS[c.s.rarity]}">${c.s.name}</span>` +
+    `<span>${c.kg.toFixed(1)}kg · ${c.val}🪙</span></div>`).join('');
+  $('logtotal').textContent = catches.reduce((a,c)=>a+c.val,0) + ' 🪙';
+}
+function hint(html) { $('hint').innerHTML = html; }
+
+// ---------- flow ----------
+function startAim() {
+  state = 'aim'; power = 0; powerDir = 1; fish = null;
+  $('titleOv').classList.add('hidden'); $('cardOv').classList.add('hidden');
+  hint('Aim the cast — press <b>SPACE</b> / click when the power bar glows gold');
+}
+function cast() {
+  state = 'casting'; castT = 0;
+  bobTarget = { x: 560 + power * 6.4, y: WATER_Y + 46 + power * 1.15 };
+  hint('Away she flies…');
+}
+function landBobber() {
+  state = 'waiting'; bob = { ...bobTarget };
+  waitT = 1.4 + Math.random() * 2.6;
+  fish = { s: pickSpecies(), x: bob.x + 260, y: bob.y + 26, dir: -1 };
+  splash(bob.x, bob.y, 16); ripple(bob.x, bob.y, true);
+  hint('Watch the bobber… strike the instant it plunges!');
+}
+function startBite() {
+  state = 'bite'; biteT = 0.95;
+  splash(bob.x, bob.y, 22); ripple(bob.x, bob.y, true); ripple(bob.x, bob.y, false);
+  hint('<b>NOW!</b> Press SPACE / click to hook it!');
+}
+function hook() {
+  state = 'reeling';
+  reel = { prog: 4, tension: 34, pull: 0, pullT: 1.2 };
+  splash(fish.x, WATER_Y + 8, 30);
+  hint('<b>Hold</b> to reel in · <b>release</b> when tension runs red');
+}
+function miss(why) {
+  combo = 1; updateHud(); say(why); startAim();
+}
+function landFish() {
+  const s = fish.s;
+  const kg = s.kg[0] + Math.random() * (s.kg[1] - s.kg[0]);
+  const val = Math.round(s.val * (0.7 + kg / s.kg[1]) * combo);
+  caughtInfo = { s, kg, val };
+  catches.push(caughtInfo); coins += val; combo = Math.min(5, combo + 1);
+  state = 'caught';
+  splash(330, WATER_Y - 6, 42, '#ffe9a8');
+  $('cardBox').innerHTML =
+    `<h2>${s.rarity === 'legendary' ? '✨ LEGENDARY! ✨' : '🎉 Caught!'}</h2>` +
+    `<p class="big ${RARITY_CLASS[s.rarity]}">${s.name}</p>` +
+    `<p>${kg.toFixed(1)} kg · ${s.rarity} · worth <b>${val} 🪙</b> (combo ×${combo - 1})</p>` +
+    `<p style="margin-top:10px">Press <b>SPACE</b> to cast again</p>`;
+  $('cardOv').classList.remove('hidden');
+  updateHud(); renderLog();
+  hint('Into the creel it goes!');
+}
+function endDay() {
+  state = 'end';
+  const total = catches.reduce((a,c)=>a+c.val,0);
+  const best = catches.slice().sort((a,b)=>b.val-a.val)[0];
+  $('cardBox').innerHTML =
+    `<h2>🌅 The sun sets</h2>` +
+    `<p class="big">${catches.length} fish · ${total} 🪙</p>` +
+    (best ? `<p>Best of the day: <span class="${RARITY_CLASS[best.s.rarity]}">${best.s.name}</span>, ${best.kg.toFixed(1)} kg</p>` : '<p>The lake keeps its secrets today.</p>') +
+    `<p style="margin-top:10px">Press <b>SPACE</b> for another golden hour</p>`;
+  $('cardOv').classList.remove('hidden');
+  hint('Day over — the creel tells the story');
+}
+function press() {
+  if (state === 'title') { resetDay(); startAim(); }
+  else if (state === 'aim') cast();
+  else if (state === 'bite') hook();
+  else if (state === 'caught') { if (timeLeft > 0) startAim(); else endDay(); }
+  else if (state === 'end') { resetDay(); startAim(); }
+}
+addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) { holding = true; press(); } }
+});
+addEventListener('keyup', e => { if (e.code === 'Space') holding = false; });
+addEventListener('mousedown', () => { holding = true; press(); });
+addEventListener('mouseup', () => holding = false);
+
+// ---------- update ----------
+function update(dt) {
+  t += dt;
+  if (msgT > 0) msgT -= dt;
+  for (const f of fishes) {
+    f.x += f.dir * f.sp * dt;
+    if (f.x > 1260) f.dir = -1; if (f.x < 400) f.dir = 1;
+  }
+  splashes = splashes.filter(p => (p.life -= dt) > 0);
+  for (const p of splashes) { p.x += p.vx*dt; p.y += p.vy*dt; p.vy += 720*dt; }
+  ripples = ripples.filter(r => (r.a -= dt*.55) > 0);
+  for (const r of ripples) r.r += (r.max - r.r) * dt * 2.4;
+
+  if (!['title','end'].includes(state) && !shot) {
+    timeLeft -= dt; updateHud();
+    if (timeLeft <= 0 && state !== 'caught') { endDay(); return; }
+  }
+  if (state === 'aim') {
+    power += powerDir * dt * 95;
+    if (power > 100) { power = 100; powerDir = -1; }
+    if (power < 0) { power = 0; powerDir = 1; }
+  } else if (state === 'casting') {
+    castT += dt * 1.5;
+    if (castT >= 1) landBobber();
+  } else if (state === 'waiting') {
+    if (fish) { fish.x += (bob.x - fish.x) * dt * .8; fish.y += (bob.y + 30 - fish.y) * dt; }
+    if (Math.random() < dt * .7) ripple(bob.x + (Math.random()-.5)*70, bob.y + 8, false);
+    waitT -= dt; if (waitT <= 0) startBite();
+  } else if (state === 'bite') {
+    biteT -= dt;
+    if (biteT <= 0) miss('Too slow — it spat the hook!');
+  } else if (state === 'reeling') {
+    reel.pullT -= dt;
+    if (reel.pullT <= 0) { reel.pull = .7 + Math.random()*.8; reel.pullT = 1 + Math.random()*1.4; }
+    if (reel.pull > 0) reel.pull -= dt;
+    const pulling = reel.pull > 0;
+    if (holding) { reel.prog += dt * (pulling ? 5 : 15); reel.tension += dt * (pulling ? 34 : 17); }
+    else { reel.tension -= dt * 30; reel.prog -= dt * (pulling ? 4.5 : .6); }
+    reel.tension = Math.max(0, reel.tension);
+    reel.prog = Math.max(0, reel.prog);
+    fish.x = 330 + (bob.x - 330) * (1 - reel.prog/100);
+    fish.y = WATER_Y + 26 - Math.sin(t*7)*10;
+    if (Math.random() < dt*6) splash(fish.x, WATER_Y+4, 5);
+    if (reel.tension >= 100) miss('Snap! The line broke…');
+    else if (reel.prog >= 100) landFish();
+  }
+}
+
+// ---------- drawing ----------
+function grad(x0,y0,x1,y1,stops){ const g=ctx.createLinearGradient(x0,y0,x1,y1);
+  for (const [o,c] of stops) g.addColorStop(o,c); return g; }
+function pine(x, y, h, col) {
+  ctx.fillStyle = col;
+  for (let i=0;i<3;i++){ const w=h*(.34-.07*i), yy=y-h*.32*i;
+    ctx.beginPath(); ctx.moveTo(x-w/2,yy); ctx.lineTo(x+w/2,yy); ctx.lineTo(x,yy-h*.46); ctx.fill(); }
+  ctx.fillRect(x-3, y-4, 6, 12);
+}
+function drawFish(x, y, s, dir, scale, alpha) {
+  const L = 92 * s.size * (scale||1), Hh = L*.36, wag = Math.sin(t*7 + x*.02)*.16;
+  ctx.save(); ctx.translate(x,y); ctx.scale(dir,1); ctx.globalAlpha = alpha ?? 1;
+  ctx.fillStyle = s.col2;                                   // tail
+  ctx.beginPath(); ctx.moveTo(-L*.42,0);
+  ctx.lineTo(-L*.72,-Hh*.75+wag*L*.2); ctx.lineTo(-L*.62,0);
+  ctx.lineTo(-L*.72,Hh*.75+wag*L*.2); ctx.closePath(); ctx.fill();
+  const g = grad(0,-Hh/2,0,Hh/2,[[0,s.col],[.55,s.col],[1,'#fff6e0']]);
+  ctx.fillStyle = g;                                        // body
+  ctx.beginPath(); ctx.ellipse(0,0,L/2,Hh/2,0,0,6.29); ctx.fill();
+  ctx.fillStyle = s.col2; ctx.globalAlpha *= .55;           // stripes
+  for (let i=0;i<3;i++){ ctx.beginPath();
+    ctx.ellipse(-L*.18+i*L*.17,0,L*.045,Hh*.42,0,0,6.29); ctx.fill(); }
+  ctx.globalAlpha = alpha ?? 1;
+  ctx.beginPath(); ctx.moveTo(-L*.05,-Hh*.42);              // dorsal fin
+  ctx.quadraticCurveTo(L*.16,-Hh*.95,L*.3,-Hh*.4); ctx.closePath();
+  ctx.fillStyle = s.col2; ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.beginPath();                  // eye
+  ctx.arc(L*.32,-Hh*.12,Hh*.13,0,6.29); ctx.fill();
+  ctx.fillStyle = '#20203a'; ctx.beginPath();
+  ctx.arc(L*.35,-Hh*.12,Hh*.07,0,6.29); ctx.fill();
+  ctx.strokeStyle = 'rgba(32,32,58,.6)'; ctx.lineWidth = 2; // mouth
+  ctx.beginPath(); ctx.arc(L*.44,Hh*.08,Hh*.12,.4,2.2); ctx.stroke();
+  ctx.restore();
+}
+function drawScene() {
+  ctx.fillStyle = grad(0,0,0,WATER_Y,[[0,'#2b1a5e'],[.42,'#8e3a7a'],[.72,'#e76f51'],[1,'#f9c784']]);
+  ctx.fillRect(0,0,W,WATER_Y);
+  // sun + glow
+  const sg = ctx.createRadialGradient(880,330,10,880,330,260);
+  sg.addColorStop(0,'rgba(255,214,140,.95)'); sg.addColorStop(.25,'rgba(255,170,90,.55)');
+  sg.addColorStop(1,'rgba(255,140,80,0)');
+  ctx.fillStyle = sg; ctx.fillRect(560,40,640,380);
+  ctx.fillStyle = '#ffe3a3'; ctx.beginPath(); ctx.arc(880,330,52,0,6.29); ctx.fill();
+  ctx.fillStyle = '#fff3d6'; ctx.beginPath(); ctx.arc(880,330,42,0,6.29); ctx.fill();
+  // clouds
+  ctx.fillStyle = 'rgba(255,205,190,.75)';
+  for (const [cx,cy,cw] of [[210,92,190],[520,60,150],[1050,120,220],[760,150,130]]) {
+    const drift = Math.sin(t*.05+cx)*14;
+    for (const [ox,oy,r] of [[0,0,.32],[.3,-.1,.24],[-.3,-.05,.22],[.12,.08,.26]]) {
+      ctx.beginPath(); ctx.ellipse(cx+drift+ox*cw, cy+oy*cw, r*cw, r*cw*.42, 0,0,6.29); ctx.fill(); }
+  }
+  // birds
+  ctx.strokeStyle = 'rgba(43,26,94,.8)'; ctx.lineWidth = 2.4; ctx.lineCap='round';
+  for (let i=0;i<5;i++){ const bx=180+i*90+Math.sin(t*.4+i)*22, by=120+((i*37)%70)+Math.sin(t*2+i)*4,
+      f=Math.sin(t*6+i*1.7)*5;
+    ctx.beginPath(); ctx.moveTo(bx-11,by+f); ctx.quadraticCurveTo(bx,by-4,bx,by);
+    ctx.quadraticCurveTo(bx,by-4,bx+11,by+f); ctx.stroke(); }
+  // mountains
+  ctx.fillStyle = '#4a2a72';
+  ctx.beginPath(); ctx.moveTo(0,WATER_Y);
+  for (const [x,y] of [[0,300],[150,196],[300,286],[470,168],[640,292],[820,206],[990,300],[1140,220],[1280,308]])
+    ctx.lineTo(x,y);
+  ctx.lineTo(W,WATER_Y); ctx.fill();
+  ctx.fillStyle = 'rgba(255,227,200,.85)';
+  for (const [x,y] of [[470,168],[150,196],[820,206]]) {
+    ctx.beginPath(); ctx.moveTo(x-26,y+30); ctx.lineTo(x,y); ctx.lineTo(x+26,y+30);
+    ctx.lineTo(x+9,y+20); ctx.lineTo(x,y+30); ctx.lineTo(x-10,y+19); ctx.fill(); }
+  ctx.fillStyle = '#33205c';
+  ctx.beginPath(); ctx.moveTo(0,WATER_Y);
+  for (const [x,y] of [[0,348],[220,292],[430,352],[680,300],[920,356],[1120,306],[1280,352]])
+    ctx.lineTo(x,y);
+  ctx.lineTo(W,WATER_Y); ctx.fill();
+  // far pines
+  for (let i=0;i<26;i++) pine(24+i*50+((i*29)%17), WATER_Y+2, 44+((i*41)%38), '#241448');
+  // water
+  ctx.fillStyle = grad(0,WATER_Y,0,H,[[0,'#e88a5a'],[.16,'#7a4a8e'],[.45,'#2e3a7e'],[1,'#14204e']]);
+  ctx.fillRect(0,WATER_Y,W,H-WATER_Y);
+  // sun glitter path
+  for (let i=0;i<70;i++){ const yy=WATER_Y+8+((i*47)%300), spread=26+(yy-WATER_Y)*.55,
+      xx=880+Math.sin(i*12.9+t*1.6)*spread, len=14+((i*31)%38);
+    ctx.strokeStyle=`rgba(255,205,130,${.5-(yy-WATER_Y)/700})`; ctx.lineWidth=3;
+    ctx.beginPath(); ctx.moveTo(xx-len/2,yy); ctx.lineTo(xx+len/2,yy); ctx.stroke(); }
+  // wave sparkles
+  ctx.lineWidth=2;
+  for (let i=0;i<46;i++){ const xx=(i*173+t*22)%W, yy=WATER_Y+16+((i*67)%290);
+    ctx.strokeStyle='rgba(190,225,255,.28)';
+    ctx.beginPath(); ctx.moveTo(xx,yy); ctx.quadraticCurveTo(xx+14,yy-3,xx+28,yy); ctx.stroke(); }
+  // underwater fish
+  for (const f of fishes)
+    drawFish(f.x, f.y+Math.sin(t*1.4+f.ph)*7, f.s, f.dir, .8, .5);
+  // lily pads + lotus
+  for (const [x,y,r] of [[1060,612,34],[1128,648,26],[990,664,22],[1180,584,20]]) {
+    ctx.fillStyle='#2e7d5b'; ctx.beginPath(); ctx.ellipse(x,y,r,r*.34,0,.5,5.9); ctx.fill();
+    ctx.fillStyle='#3fae7c'; ctx.beginPath(); ctx.ellipse(x-3,y-2,r*.8,r*.26,0,.5,5.9); ctx.fill(); }
+  ctx.fillStyle='#ff9ecb';
+  for (let i=0;i<5;i++){ ctx.beginPath();
+    ctx.ellipse(1060+Math.cos(i*1.26)*9, 600+Math.sin(i*1.26)*4, 9, 13, i*1.26, 0, 6.29); ctx.fill(); }
+  ctx.fillStyle='#ffd166'; ctx.beginPath(); ctx.arc(1060,600,6,0,6.29); ctx.fill();
+}
+function drawDockAndAngler() {
+  // dock
+  ctx.fillStyle = '#5b3a29';
+  for (let i=0;i<7;i++) ctx.fillRect(18+i*52, 448, 46, 14);
+  ctx.fillStyle = '#6f4630'; ctx.fillRect(10, 440, 386, 12);
+  ctx.fillStyle = '#4a2d20';
+  for (const x of [44,180,330]) ctx.fillRect(x, 452, 16, 120);
+  ctx.fillStyle = 'rgba(20,16,60,.35)';
+  ctx.fillRect(10, 566, 386, 10);
+  // lantern + bucket + creel basket
+  ctx.strokeStyle='#3a2418'; ctx.lineWidth=5;
+  ctx.beginPath(); ctx.moveTo(56,440); ctx.lineTo(56,372); ctx.lineTo(92,372); ctx.stroke();
+  const lg = ctx.createRadialGradient(92,396,4,92,396,66);
+  lg.addColorStop(0,'rgba(255,220,150,.95)'); lg.addColorStop(1,'rgba(255,190,90,0)');
+  ctx.fillStyle=lg; ctx.fillRect(20,326,150,140);
+  ctx.fillStyle='#ffd98a'; ctx.beginPath(); ctx.arc(92,396,13,0,6.29); ctx.fill();
+  ctx.strokeStyle='#3a2418'; ctx.lineWidth=3; ctx.strokeRect(80,380,24,32);
+  ctx.fillStyle='#8a5a33'; ctx.beginPath();
+  ctx.moveTo(120,440); ctx.lineTo(128,404); ctx.lineTo(172,404); ctx.lineTo(180,440); ctx.fill();
+  ctx.strokeStyle='#6f4630'; ctx.lineWidth=3;
+  for (const yy of [416,428]) { ctx.beginPath(); ctx.moveTo(124,yy); ctx.lineTo(176,yy); ctx.stroke(); }
+  // angler (seated, silhouette with warm rim)
+  const ax=300, ay=440;
+  ctx.lineCap='round';
+  ctx.strokeStyle='#2c1a4e'; ctx.lineWidth=17;               // legs
+  ctx.beginPath(); ctx.moveTo(ax-6,ay-44); ctx.lineTo(ax+34,ay-40); ctx.lineTo(ax+38,ay-2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(ax-14,ay-42); ctx.lineTo(ax+16,ay-30); ctx.lineTo(ax+12,ay-2); ctx.stroke();
+  ctx.strokeStyle='#7a3b5e'; ctx.lineWidth=26;               // torso / coat
+  ctx.beginPath(); ctx.moveTo(ax-12,ay-40); ctx.lineTo(ax-2,ay-104); ctx.stroke();
+  ctx.strokeStyle='#e8a06a'; ctx.lineWidth=11;               // arm to rod
+  ctx.beginPath(); ctx.moveTo(ax-2,ay-96); ctx.lineTo(ax+44,ay-78); ctx.stroke();
+  ctx.fillStyle='#f2b183'; ctx.beginPath(); ctx.arc(ax+2,ay-126,17,0,6.29); ctx.fill(); // head
+  ctx.fillStyle='#f4c95d';                                   // straw hat
+  ctx.beginPath(); ctx.ellipse(ax+2,ay-136,30,8,-.08,0,6.29); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(ax+2,ay-142,17,11,0,3.14,6.29); ctx.fill();
+  ctx.fillStyle='#c94f6d'; ctx.fillRect(ax-14,ay-140,32,6);
+  // rod (bends with tension / cast)
+  const bend = state==='reeling' ? reel.tension*.5 : state==='aim' ? power*.14 : 8;
+  const hand={x:ax+44,y:ay-78}, tip={x:ax+238,y:ay-196+bend};
+  ctx.strokeStyle='#4a2d20'; ctx.lineWidth=5;
+  ctx.beginPath(); ctx.moveTo(ax+18,ay-58);
+  ctx.quadraticCurveTo(ax+150,ay-168+bend*.4,tip.x,tip.y); ctx.stroke();
+  ctx.fillStyle='#c0c8d8'; ctx.beginPath(); ctx.arc(ax+52,ay-70,9,0,6.29); ctx.fill();
+  return tip;
+}
+function drawLineAndBobber(tip) {
+  let end = null;
+  if (state==='aim') end = {x:tip.x+8, y:tip.y+34+Math.sin(t*3)*3};
+  else if (state==='casting') {
+    const k=castT, sx=tip.x, sy=tip.y;
+    end = { x:sx+(bobTarget.x-sx)*k, y:sy+(bobTarget.y-sy)*k - Math.sin(k*3.14)*190 };
+  } else if (['waiting','bite'].includes(state))
+    end = { x:bob.x, y:bob.y + (state==='bite' ? 12 : Math.sin(t*2.6)*3) };
+  else if (state==='reeling' && fish) end = { x:fish.x+30*fish.s.size, y:fish.y-6 };
+  else if (state==='caught' && caughtInfo) end = { x:430, y:300 };
+  if (!end) return;
+  ctx.strokeStyle='rgba(255,246,224,.85)'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(tip.x,tip.y);
+  const sag = state==='reeling' ? 6 : 42;
+  ctx.quadraticCurveTo((tip.x+end.x)/2, Math.max(tip.y,end.y)+sag, end.x, end.y);
+  ctx.stroke();
+  if (['aim','casting','waiting','bite'].includes(state)) {
+    ctx.fillStyle='#e63946'; ctx.beginPath(); ctx.arc(end.x,end.y-4,8,3.14,6.29); ctx.fill();
+    ctx.fillStyle='#fff6e0'; ctx.beginPath(); ctx.arc(end.x,end.y-4,8,0,3.14); ctx.fill();
+    ctx.strokeStyle='#8a5a33'; ctx.lineWidth=2.4;
+    ctx.beginPath(); ctx.moveTo(end.x,end.y-12); ctx.lineTo(end.x,end.y+6); ctx.stroke();
+  }
+  if (state==='bite') {
+    ctx.font='900 64px "Trebuchet MS",sans-serif'; ctx.textAlign='center';
+    ctx.fillStyle='#ffd166'; ctx.strokeStyle='#7a2a1e'; ctx.lineWidth=7;
+    ctx.strokeText('!', end.x, end.y-46+Math.sin(t*14)*5);
+    ctx.fillText('!', end.x, end.y-46+Math.sin(t*14)*5);
+  }
+}
+function bar(x,y,w,h,frac,col,label) {
+  ctx.fillStyle='rgba(24,12,48,.66)'; ctx.beginPath(); ctx.roundRect(x-4,y-4,w+8,h+8,10); ctx.fill();
+  ctx.fillStyle='rgba(255,246,224,.22)'; ctx.beginPath(); ctx.roundRect(x,y,w,h,7); ctx.fill();
+  ctx.fillStyle=col; ctx.beginPath();
+  ctx.roundRect(x,y,Math.max(h,w*Math.min(1,frac)),h,7); ctx.fill();
+  ctx.font='700 15px "Trebuchet MS",sans-serif'; ctx.textAlign='left';
+  ctx.fillStyle='#ffe9c9'; ctx.fillText(label,x,y-10);
+}
+function draw() {
+  drawScene();
+  for (const r of ripples) {
+    ctx.strokeStyle=`rgba(220,245,255,${Math.max(0,r.a)})`; ctx.lineWidth=2.4;
+    ctx.beginPath(); ctx.ellipse(r.x,r.y,r.r,r.r*.3,0,0,6.29); ctx.stroke(); }
+  if (fish && ['waiting','bite'].includes(state))
+    drawFish(fish.x, fish.y, fish.s, -1, 1, .92);
+  const tip = drawDockAndAngler();
+  if (state==='reeling' && fish) {
+    const leap = Math.max(0, Math.sin(t*3.2)) * 46;
+    drawFish(fish.x, WATER_Y-14-leap, fish.s, -1, 1.12, 1);
+  }
+  if (state==='caught' && caughtInfo)
+    drawFish(430, 300+Math.sin(t*4)*6, caughtInfo.s, 1, 1.5, 1);
+  drawLineAndBobber(tip);
+  for (const p of splashes) {
+    ctx.fillStyle=p.col; ctx.globalAlpha=Math.min(1,p.life*1.8);
+    ctx.beginPath(); ctx.arc(p.x,p.y,3.2,0,6.29); ctx.fill(); ctx.globalAlpha=1; }
+  if (state==='aim') {
+    const gold = power>72 && power<92;
+    bar(440,664,400,18,power/100, gold?'#ffd166':'#7be0c3',
+        gold?'✨ GOLDEN CAST ZONE ✨':'CAST POWER');
+  }
+  if (state==='reeling') {
+    bar(440,596,400,16,reel.prog/100,'#7be0c3','REELING IN');
+    bar(440,638,400,16,reel.tension/100,
+        reel.tension>78?'#ef476f':reel.tension>55?'#ffb703':'#8ecae6',
+        reel.tension>78?'⚠ LINE ABOUT TO SNAP — RELEASE!':'LINE TENSION');
+  }
+  if (msgT>0 && msg) {
+    ctx.font='800 34px "Trebuchet MS",sans-serif'; ctx.textAlign='center';
+    ctx.fillStyle='#fff3d6'; ctx.strokeStyle='rgba(60,20,60,.8)'; ctx.lineWidth=6;
+    ctx.strokeText(msg, W/2, 128); ctx.fillText(msg, W/2, 128); }
+}
+
+// ---------- screenshot presets (real states of the same game) ----------
+function seedLog() {
+  catches = [
+    { s:SPECIES[1], kg:1.4, val:16 }, { s:SPECIES[3], kg:2.1, val:58 },
+    { s:SPECIES[2], kg:2.8, val:34 } ];
+  coins = catches.reduce((a,c)=>a+c.val,0); combo = 3; timeLeft = 47;
+  updateHud(); renderLog();
+}
+if (shot === 'bite') {
+  seedLog(); $('titleOv').classList.add('hidden');
+  bob = { x: 852, y: WATER_Y + 88 };
+  fish = { s: SPECIES[3], x: 884, y: WATER_Y + 122, dir: -1 };
+  state = 'bite'; biteT = 99; ripple(bob.x, bob.y, true); ripple(bob.x, bob.y, false);
+  splash(bob.x, bob.y, 20);
+  hint('<b>NOW!</b> Press SPACE / click to hook it!');
+} else if (shot === 'reel') {
+  seedLog(); $('titleOv').classList.add('hidden');
+  bob = { x: 900, y: WATER_Y + 80 };
+  fish = { s: SPECIES[4], x: 716, y: WATER_Y + 20, dir: -1 };
+  state = 'reeling'; reel = { prog: 58, tension: 66, pull: 0, pullT: 9 };
+  splash(fish.x, WATER_Y + 4, 34); ripple(fish.x, WATER_Y + 16, true);
+  hint('<b>Hold</b> to reel in · <b>release</b> when tension runs red');
+} else if (shot === 'catch') {
+  seedLog(); $('titleOv').classList.add('hidden');
+  fish = { s: SPECIES[5], x: 430, y: 300, dir: 1 };
+  caughtInfo = { s: SPECIES[5], kg: 7.8, val: 468 };
+  catches.push(caughtInfo); coins += 468; combo = 4;
+  state = 'caught'; updateHud(); renderLog();
+  $('cardBox').innerHTML =
+    `<h2>✨ LEGENDARY! ✨</h2><p class="big legend">Crystal Sturgeon</p>` +
+    `<p>7.8 kg · legendary · worth <b>468 🪙</b> (combo ×3)</p>` +
+    `<p style="margin-top:10px">Press <b>SPACE</b> to cast again</p>`;
+  $('cardOv').classList.remove('hidden');
+  $('cardOv').style.justifyContent = 'flex-end';
+  $('cardOv').style.paddingBottom = '84px';
+  hint('Into the creel it goes!');
+} else if (shot === 'aim') {
+  seedLog(); startAim(); power = 82;
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  if (!shot || shot === 'aim') update(dt); else { t += dt;
+    splashes = splashes.filter(p => (p.life -= dt*.4) > 0);
+    for (const p of splashes) { p.x += p.vx*dt; p.y += p.vy*dt; p.vy += 720*dt; }
+    ripples = ripples.filter(r => (r.a -= dt*.3) > 0);
+    for (const r of ripples) r.r += (r.max - r.r) * dt * 1.6;
+    for (const f of fishes) { f.x += f.dir*f.sp*dt;
+      if (f.x > 1260) f.dir = -1; if (f.x < 400) f.dir = 1; } }
+  draw();
+  requestAnimationFrame(frame);
+}
+updateHud(); renderLog();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
